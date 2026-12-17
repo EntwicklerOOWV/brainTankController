@@ -24,9 +24,15 @@ def default_process():
         weatherData = WeatherData()
         print("weatherdata type:", type(weatherData))
 
-        # skips the following code if weather data couldn't successfully initialize
+        # if weather data couldn't successfully initialize repeat this process
         if weatherData is None:
-            time.sleep(10)
+            try:
+                dashboard_config.waterlevel = measure_waterlevel()
+                print("waterlevel ohne Wetterdaten:",
+                      dashboard_config.waterlevel)
+            except OSError as e:
+                print("Fehler bei der Messung:", e)
+            time.sleep(15)
             continue
 
         # continues if the timestamp is new (to avoid running code on the same timestamp multiple times)

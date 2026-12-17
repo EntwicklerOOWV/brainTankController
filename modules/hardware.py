@@ -48,9 +48,14 @@ def relay_close():
     GPIO.output(GPIO_RELAY, GPIO.LOW)
 
 
-def read_adc_value():
-    adc_value = adc.read_adc(0, gain=1)
-    return adc_value
+def read_adc_value(retries=3):
+    for attempt in range(retries):
+        try:
+            return adc.read_adc(0, gain=1)
+        except OSError:
+            if attempt == retries - 1:
+                raise          # dauerhaft gestoert: an den Aufrufer weitergeben
+            time.sleep(0.1)
 
 
 def calculate_voltage(adc_value):
@@ -105,18 +110,20 @@ def threshold_drain():
     print("threshold-drain started")
     send_push_notifications("Tank Entwässerung gestartet!")
 
-    # Keep Valve open until targetlevel reached
-    while current_level > threshold and not task.drain_stopped:
+    try:
+        # Keep Valve open until targetlevel reached
+        while current_level > threshold and not task.drain_stopped:
 
-        if not dashboard_config.is_draining:
-            relay_open()
-            dashboard_config.is_draining = True
+            if not dashboard_config.is_draining:
+                relay_open()
+                dashboard_config.is_draining = True
 
-        current_level = measure_waterlevel()
-        dashboard_config.waterlevel = current_level
-        time.sleep(1)
+            current_level = measure_waterlevel()
+            dashboard_config.waterlevel = current_level
+            time.sleep(1)
 
-    relay_close()
+    finally:
+        relay_close()
     print("threshold-drain finished")
     send_push_notifications("Tank Entwässerung beendet!")
 
