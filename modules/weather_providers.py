@@ -1,12 +1,12 @@
-from warnings import deprecated
-
-import requests
-from datetime import datetime, timezone
-import pytz
 import copy
 import re
+import warnings
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Optional, Type, TypedDict
+from datetime import UTC, datetime
+from typing import Any, TypedDict
+
+import pytz
+import requests
 
 
 class WeatherResult(TypedDict):
@@ -15,7 +15,7 @@ class WeatherResult(TypedDict):
     latitude: float
     longitude: float
     projected_ppt: float         # aktueller Niederschlag in mm
-    forecast: Dict[str, float]   # {"%Y-%m-%d %H:%M": mm, ...}
+    forecast: dict[str, float]   # {"%Y-%m-%d %H:%M": mm, ...}
 
 
 def _to_gmt1(dt_utc: datetime) -> datetime:
@@ -44,7 +44,7 @@ class WeatherProvider(ABC):
 
     name: str = "base"
 
-    def __init__(self, api_key: Optional[str] = None) -> None:
+    def __init__(self, api_key: str | None = None) -> None:
         self.api_key = api_key
 
     @abstractmethod
@@ -53,7 +53,7 @@ class WeatherProvider(ABC):
         normalisiert sie auf das WeatherResult-Format."""
         raise NotImplementedError
 
-    def _request_json(self, url: str, params: Dict[str, Any]) -> Dict[str, Any]:
+    def _request_json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
         """Gemeinsamer HTTP-GET-Helper für alle Provider.
 
         Request ausführen, bei Fehlerstatus eine HTTPError werfen, dabei aber
@@ -85,7 +85,7 @@ class OpenWeatherMapOneCallProvider(WeatherProvider):
     BASE_URL = "https://api.openweathermap.org/data/3.0/onecall"
 
     def fetch(self, lat: float, lon: float) -> WeatherResult:
-        params: Dict[str, Any] = {
+        params: dict[str, Any] = {
             "lat": lat, "lon": lon, "appid": self.api_key,
             "units": "metric",
             # minutely/daily/alerts brauchen wir nicht -> spart Payload
@@ -94,12 +94,12 @@ class OpenWeatherMapOneCallProvider(WeatherProvider):
         data = self._request_json(self.BASE_URL, params)
 
         current_gmt1 = _to_gmt1(
-            datetime.fromtimestamp(data["current"]["dt"], tz=timezone.utc))
+            datetime.fromtimestamp(data["current"]["dt"], tz=UTC))
         current_ppt: float = data["current"].get("rain", {}).get("1h", 0.0)
 
-        forecast: Dict[str, float] = {}
+        forecast: dict[str, float] = {}
         for hour in data.get("hourly", []):
-            ts = _to_gmt1(datetime.fromtimestamp(hour["dt"], tz=timezone.utc))
+            ts = _to_gmt1(datetime.fromtimestamp(hour["dt"], tz=UTC))
             # "rain" fehlt komplett im JSON, wenn es zu der Stunde nicht regnet
             forecast[ts.strftime("%Y-%m-%d %H:%M")
                      ] = hour.get("rain", {}).get("1h", 0.0)
@@ -116,14 +116,14 @@ class MeteoblueProvider(WeatherProvider):
     BASE_URL = "https://my.meteoblue.com/packages/basic-1h"
 
     def fetch(self, lat: float, lon: float) -> WeatherResult:
-        params: Dict[str, Any] = {
+        params: dict[str, Any] = {
             "lat": lat, "lon": lon, "apikey": self.api_key, "format": "json",
         }
         data = self._request_json(self.BASE_URL, params)
 
         times = data["data_1h"]["time"]
         precipitation = data["data_1h"]["precipitation"]  # bereits in mm
-        forecast: Dict[str, float] = dict(zip(times, precipitation))
+        forecast: dict[str, float] = dict(zip(times, precipitation))
 
         return {
             "date": times[0],
@@ -142,7 +142,7 @@ class OpenMeteoProvider(WeatherProvider):
     BASE_URL = "https://api.open-meteo.com/v1/forecast"
 
     def fetch(self, lat: float, lon: float) -> WeatherResult:
-        params: Dict[str, Any] = {
+        params: dict[str, Any] = {
             "latitude": lat, "longitude": lon,
             "hourly": "precipitation",
             "timezone": "Europe/Berlin",
@@ -151,7 +151,7 @@ class OpenMeteoProvider(WeatherProvider):
 
         times = data["hourly"]["time"]            # z.B. "2024-06-01T12:00"
         precipitation = data["hourly"]["precipitation"]
-        forecast: Dict[str, float] = {
+        forecast: dict[str, float] = {
             t.replace("T", " "): p for t, p in zip(times, precipitation)
         }
 
@@ -170,7 +170,6 @@ class OpenMeteoProvider(WeatherProvider):
         }
 
 
-@deprecated("The ITWH-Provider is not working reliably. Use any other provider instead.")
 class ITWHProvider(WeatherProvider):
     """
     Legacy-Provider. 
@@ -179,9 +178,13 @@ class ITWHProvider(WeatherProvider):
     name = "itwh"
     BASE_URL = "https://swat.itwh.de/Vorhersage"
 
-    @deprecated("The ITWH-Provider is not working reliably. Use any other provider instead.")
+    def __init__(self, api_key=None):
+        warnings.warn("The ITWH-Provider is not working reliably. Use any other provider instead.",
+                      DeprecationWarning, stacklevel=2)
+        super().__init__(api_key)
+
     def fetch(self, lat: float, lon: float) -> WeatherResult:
-        params: Dict[str, Any] = {"lat": lat, "lon": lon}
+        params: dict[str, Any] = {"lat": lat, "lon": lon}
 
         url = self.BASE_URL
         if lat == 0 and lon == 0:
@@ -199,10 +202,8 @@ class ITWHProvider(WeatherProvider):
             "forecast": self._convert_100mm_to_mm(converted_data["vorhersage"]),
         }
 
-    def _convert_100mm_to_mm(self, values: Dict[str, float]) -> Dict[str, float]:
-        for key in values:
-            values[key] = values[key] / 100
-        return values
+    def _convert_100mm_to_mm(self, values: dict[str, float]) -> dict[str, float]:
+        return {key: value / 100 for key, value in values.items()}
 
     def _convert_timestamp_to_gmt1(self, timestamp: str) -> str:
         """Konvertiert einen einzelnen ITWH-Zeitstempel (naiv, UTC) nach GMT+1."""
@@ -210,7 +211,7 @@ class ITWHProvider(WeatherProvider):
             datetime.strptime(timestamp, "%Y-%m-%d %H:%M"))
         return utc_datetime.astimezone(pytz.timezone("Europe/Paris")).strftime("%Y-%m-%d %H:%M")
 
-    def _convert_json_to_gmt1(self, input_json: Dict[str, Any]) -> Dict[str, Any]:
+    def _convert_json_to_gmt1(self, input_json: dict[str, Any]) -> dict[str, Any]:
         converted_json = copy.deepcopy(input_json)
 
         converted_json["vorhersageZeit"] = self._convert_timestamp_to_gmt1(
@@ -231,7 +232,7 @@ class ITWHProvider(WeatherProvider):
         return converted_json
 
 
-PROVIDERS: Dict[str, Type[WeatherProvider]] = {
+PROVIDERS: dict[str, type[WeatherProvider]] = {
     OpenWeatherMapOneCallProvider.name: OpenWeatherMapOneCallProvider,
     MeteoblueProvider.name: MeteoblueProvider,
     OpenMeteoProvider.name: OpenMeteoProvider,
@@ -239,7 +240,7 @@ PROVIDERS: Dict[str, Type[WeatherProvider]] = {
 }
 
 
-def get_provider(name: str, api_key: Optional[str] = None) -> WeatherProvider:
+def get_provider(name: str, api_key: str | None = None) -> WeatherProvider:
     try:
         return PROVIDERS[name](api_key=api_key)
     except KeyError:

@@ -15,7 +15,7 @@ jobs:
       - name: Python einrichten
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
 
       - name: Test-Dependencies installieren
         run: pip install -r requirements-dev.txt
