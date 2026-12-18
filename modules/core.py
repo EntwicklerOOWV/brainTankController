@@ -1,12 +1,13 @@
-import time
-import requests
 import json
+import time
 from datetime import datetime, timedelta
 
-from modules.configuration import dashboard_config, user_config, automation_config
-from modules.database import dbEntry, db_insert
+import requests
+
+from modules.configuration import automation_config, dashboard_config, user_config
+from modules.database import db_insert, dbEntry
 from modules.endpoints import send_push_notifications
-from modules.hardware import threshold_drain, measure_waterlevel
+from modules.hardware import measure_waterlevel, threshold_drain
 from modules.structs import WeatherData, task
 
 
