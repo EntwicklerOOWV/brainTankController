@@ -181,7 +181,7 @@ sudo ./setup.sh
 Um zu überprüfen in welchem Verzeichnis du dich aktuell befindest oder um ein Verzeichnis zurück oder in ein spezifisches Verzeichnis zu wechseln, kannst du folgende befehle verwenden
 
 ```
-dir
+pwd
 cd ..
 cd Verzeichnisname
 ```
@@ -363,13 +363,13 @@ if command == "2":
 
 3. Öffnen der Datei "hardware.py" im Pfad *venv/brainTankController/modules* und Einfügen von:
 ```python
-#Einfügen in Zeile 1  
+# Einfügen in Zeile 1
 import smartplug
 
-#Einfügen unter Zeile 42 relay_open()
+# Einfügen unter Zeile 42 relay_open()
 smartplug.schalte_steckdose_ein()
 
-#Einfügen unter Zeile 45 relay_close()
+# Einfügen unter Zeile 45 relay_close()
 smartplug.schalte_steckdose_aus()
 ```
 Beim Einfügen der Funktionen ist auf die korrekte Einrückung mit vier Leerzeichen zu achten.

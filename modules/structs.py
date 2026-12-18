@@ -6,6 +6,7 @@ from modules.configuration import user_config
 from modules.weather_providers import get_provider
 
 
+
 class WeatherData:
     _instance = None  # Singleton instance
 
@@ -78,12 +79,6 @@ class Task:
             self.drain_value = value
         else:
             self.drain_value = None
-
-    def get_task_value(self):
-        if self.task == "threshold_drain":
-            return self.drain_value
-        else:
-            return 0
 
     def set_drain_stopped(self, mode):
         self.drain_stopped = mode
