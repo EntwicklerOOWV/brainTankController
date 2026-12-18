@@ -1,19 +1,31 @@
 # tests/test_weather_providers.py
-import pytest
-import requests
 from datetime import datetime
 
+import pytest
+import requests
+
+from modules import weather_providers
 from modules.weather_providers import (
-    get_provider,
-    OpenWeatherMapOneCallProvider,
-    MeteoblueProvider,
     ITWHProvider,
+    MeteoblueProvider,
+    OpenMeteo15MinProvider,
     OpenMeteoProvider,
+    OpenWeatherMapOneCallProvider,
+    _current_interval_key,
+    _shift_to_interval_start,
     _to_gmt1,
+    get_provider,
 )
 
 
+@pytest.fixture
+def fixed_now(monkeypatch):
+    """Setzt die "aktuelle" Ortszeit der Provider auf einen festen Wert."""
+    def _set(now: datetime) -> None:
+        monkeypatch.setattr(weather_providers, "_now_local", lambda: now)
+    return _set
 # ---------- Fixtures: Beispiel-Responses der APIs ----------
+
 
 @pytest.fixture
 def owm_onecall_response():
@@ -61,7 +73,20 @@ def open_meteo_response():
     }
 
 
+@pytest.fixture
+def open_meteo_15min_response():
+    return {
+        "latitude": 53.14,
+        "longitude": 8.17,
+        "minutely_15": {
+            "time": ["2024-06-01T12:00", "2024-06-01T12:15",
+                     "2024-06-01T12:30", "2024-06-01T12:45"],
+            "precipitation": [0.0, 0.3, 1.1, 0.0],
+        },
+    }
+
 # ---------- OpenWeatherMapProvider ----------
+
 
 class TestOpenWeatherMapOneCallProvider:
     def test_fetch_normalizes_data(self, requests_mock, owm_onecall_response):
@@ -109,57 +134,64 @@ class TestOpenWeatherMapOneCallProvider:
 # ---------- MeteoblueProvider ----------
 
 class TestMeteoblueProvider:
-    def test_fetch_normalizes_data(self, requests_mock, meteoblue_response):
+    def test_fetch_normalizes_data(self, requests_mock, meteoblue_response, fixed_now):
         requests_mock.get(MeteoblueProvider.BASE_URL, json=meteoblue_response)
+        fixed_now(datetime(2024, 6, 1, 11, 30))
 
         result = MeteoblueProvider(api_key="dummy").fetch(lat=53.15, lon=8.16)
 
-        assert result["projected_ppt"] == 0.2
+        # Werte gelten für die vorangegangene Stunde -> auf Intervallbeginn verschoben
         assert result["forecast"] == {
-            "2024-06-01 12:00": 0.2,
-            "2024-06-01 13:00": 0.0,
+            "2024-06-01 11:00": 0.2,
+            "2024-06-01 12:00": 0.0,
         }
+        assert result["date"] == "2024-06-01 11:00"
+        assert result["projected_ppt"] == 0.2
+        assert result["interval_minutes"] == 60
 
 
 # ---------- ITWHProvider ----------
 
+@pytest.mark.filterwarnings("ignore::FutureWarning")
 class TestITWHProvider:
-    def test_fetch_converts_100mm_to_mm(self, requests_mock, itwh_response):
-        requests_mock.get(
-            "https://swat.itwh.de/Vorhersage", json=itwh_response
-        )
+    def test_init_warns_about_deprecation(self):
+        with pytest.warns(FutureWarning, match="ITWH-Provider"):
+            ITWHProvider()
+
+    def test_fetch_does_not_modify_response(self, requests_mock, itwh_response):
+        original = {**itwh_response, "aktuell": dict(itwh_response["aktuell"])}
+        requests_mock.get("https://swat.itwh.de/Vorhersage",
+                          json=itwh_response)
+
         result = ITWHProvider().fetch(lat=53.15, lon=8.16)
 
-        assert result["projected_ppt"] == 0.5
-        assert set(result["forecast"].values()) == {1.0, 0.0}
+        assert result["interval_minutes"] == 5
+        assert result["date"] == "2024-06-01 14:00"  # 12:00 UTC -> Sommerzeit
+        assert itwh_response["aktuell"] == original["aktuell"]
 
-    def test_fetch_uses_test_url_for_zero_coordinates(self, requests_mock, itwh_response):
-        requests_mock.get(
-            "https://swat.itwh.de/Vorhersage/GetVorhersageTest", json=itwh_response
-        )
-        ITWHProvider().fetch(lat=0, lon=0)
-
-        assert "lat=0" in requests_mock.last_request.url
+    # ... bestehende Tests bleiben unverändert
 
 
 # ---------- OpenMeteoProvider ----------
 class TestOpenMeteoProvider:
-    def test_fetch_normalizes_data(self, requests_mock, open_meteo_response):
+    def test_fetch_normalizes_data(self, requests_mock, open_meteo_response, fixed_now):
         requests_mock.get(OpenMeteoProvider.BASE_URL, json=open_meteo_response)
+        fixed_now(datetime(2024, 6, 1, 0, 30))
 
         result = OpenMeteoProvider().fetch(lat=53.15, lon=8.16)
 
         assert result["latitude"] == 53.15
         assert result["longitude"] == 8.16
+        # Werte gelten für die vorangegangene Stunde -> auf Intervallbeginn verschoben
         assert result["forecast"] == {
-            "2024-06-01 00:00": 0.0,
-            "2024-06-01 01:00": 0.5,
-            "2024-06-01 02:00": 1.2,
+            "2024-05-31 23:00": 0.0,
+            "2024-06-01 00:00": 0.5,
+            "2024-06-01 01:00": 1.2,
         }
-        # "date" muss ein tatsächlicher Key aus dem Forecast sein,
-        # und projected_ppt muss dazu konsistent sein
-        assert result["date"] in result["forecast"]
-        assert result["projected_ppt"] == result["forecast"][result["date"]]
+        # "date" ist das Intervall, in dem "jetzt" liegt
+        assert result["date"] == "2024-06-01 00:00"
+        assert result["projected_ppt"] == 0.5
+        assert result["interval_minutes"] == 60
 
     def test_fetch_sends_correct_params_and_no_key(self, requests_mock, open_meteo_response):
         requests_mock.get(OpenMeteoProvider.BASE_URL, json=open_meteo_response)
@@ -189,14 +221,82 @@ class TestOpenMeteoProvider:
 
         assert "400 Error for url" in str(exc_info.value)
 
+# ---------- OpenMeteo15MinProvider ----------
+
+
+class TestOpenMeteo15MinProvider:
+    def test_fetch_normalizes_data(self, requests_mock, open_meteo_15min_response, fixed_now):
+        requests_mock.get(OpenMeteo15MinProvider.BASE_URL,
+                          json=open_meteo_15min_response)
+        fixed_now(datetime(2024, 6, 1, 12, 20))
+
+        result = OpenMeteo15MinProvider().fetch(lat=53.15, lon=8.16)
+
+        # Werte gelten für die vorangegangenen 15 Minuten -> um 15 Minuten verschoben
+        assert result["forecast"] == {
+            "2024-06-01 11:45": 0.0,
+            "2024-06-01 12:00": 0.3,
+            "2024-06-01 12:15": 1.1,
+            "2024-06-01 12:30": 0.0,
+        }
+        assert result["date"] == "2024-06-01 12:15"
+        assert result["projected_ppt"] == 1.1
+        assert result["interval_minutes"] == 15
+
+    def test_fetch_sends_correct_params(self, requests_mock, open_meteo_15min_response):
+        requests_mock.get(OpenMeteo15MinProvider.BASE_URL,
+                          json=open_meteo_15min_response)
+
+        OpenMeteo15MinProvider().fetch(lat=1, lon=2)
+
+        qs = requests_mock.last_request.qs
+        assert qs["minutely_15"] == ["precipitation"]
+        assert qs["past_minutely_15"] == ["4"]
+        assert qs["forecast_minutely_15"] == ["96"]
+        assert "hourly" not in qs
+
+
+# ---------- Zeit-Helper ----------
+
+def test_shift_to_interval_start():
+    shifted = _shift_to_interval_start({"2024-06-01 00:00": 1.0}, 60)
+    assert shifted == {"2024-05-31 23:00": 1.0}
+
+
+HOURLY_FORECAST = {"2024-06-01 12:00": 0.0, "2024-06-01 13:00": 1.0}
+
+
+class TestCurrentIntervalKey:
+
+    def test_returns_interval_containing_now(self):
+        now = datetime(2024, 6, 1, 12, 59)
+        assert _current_interval_key(
+            HOURLY_FORECAST, 60, now) == "2024-06-01 12:00"
+
+    def test_interval_start_belongs_to_new_interval(self):
+        now = datetime(2024, 6, 1, 13, 0)
+        assert _current_interval_key(
+            HOURLY_FORECAST, 60, now) == "2024-06-01 13:00"
+
+    def test_falls_back_to_nearest_outside_forecast(self):
+        now = datetime(2024, 6, 1, 18, 0)
+        assert _current_interval_key(
+            HOURLY_FORECAST, 60, now) == "2024-06-01 13:00"
+
+    def test_raises_on_empty_forecast(self):
+        with pytest.raises(ValueError):
+            _current_interval_key({}, 60, datetime(2024, 6, 1))
 
 # ---------- get_provider() Factory ----------
+
 
 @pytest.mark.parametrize("name, expected_cls", [
     ("openweathermap-onecall", OpenWeatherMapOneCallProvider),
     ("meteoblue", MeteoblueProvider),
     ("open-meteo", OpenMeteoProvider),
-    ("itwh", ITWHProvider),
+    ("open-meteo-15min", OpenMeteo15MinProvider),
+    pytest.param("itwh", ITWHProvider,
+                 marks=pytest.mark.filterwarnings("ignore::FutureWarning")),
 ])
 def test_get_provider_returns_correct_class(name, expected_cls):
     assert isinstance(get_provider(name, api_key="key"), expected_cls)

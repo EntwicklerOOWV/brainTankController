@@ -6,7 +6,6 @@ from modules.configuration import user_config
 from modules.weather_providers import get_provider
 
 
-
 class WeatherData:
     _instance = None  # Singleton instance
 
@@ -33,6 +32,7 @@ class WeatherData:
             self._longitude = result["longitude"]
             self._projected_ppt = result["projected_ppt"]
             self._forecast = result["forecast"]
+            self._interval_minutes = result["interval_minutes"]
             return True
         except (requests.exceptions.RequestException, ValueError) as e:
             print("Error while fetching weather data:", e)
@@ -57,6 +57,10 @@ class WeatherData:
     @property
     def forecast(self):
         return self._forecast
+
+    @property
+    def interval_minutes(self):
+        return self._interval_minutes
 
 
 class Task:

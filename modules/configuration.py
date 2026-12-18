@@ -176,6 +176,24 @@ class UserConfig(Config):
         self.data["latitude"] = value
         self.save_to_file()
 
+    @property
+    def weather_provider(self):
+        return self.data.get("weather_provider", "open-meteo")
+
+    @weather_provider.setter
+    def weather_provider(self, value):
+        self.data["weather_provider"] = value
+        self.save_to_file()
+
+    @property
+    def weather_api_key(self):
+        return self.data.get("weather_api_key", "")
+
+    @weather_api_key.setter
+    def weather_api_key(self, value):
+        self.data["weather_api_key"] = value
+        self.save_to_file()
+
 
 class AutomationConfig(Config):
     def __init__(self, file_path, data):

@@ -1,13 +1,15 @@
-from modules.weather_providers import (
-    OpenWeatherMapOneCallProvider,
-    MeteoblueProvider,
-    OpenMeteoProvider,
-    ITWHProvider,
-)
 import os
 from datetime import datetime
+
 import pytest
 
+from modules.weather_providers import (
+    ITWHProvider,
+    MeteoblueProvider,
+    OpenMeteo15MinProvider,
+    OpenMeteoProvider,
+    OpenWeatherMapOneCallProvider,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -56,6 +58,13 @@ class TestOpenMeteoLive:
         # kein API-Key nötig -> kein _require_key()
         result = OpenMeteoProvider().fetch(lat=53.1557, lon=8.1654)
         _assert_forecast_schema(result)
+
+
+class TestOpenMeteo15MinLive:
+    def test_response_matches_expected_schema(self):
+        result = OpenMeteo15MinProvider().fetch(lat=53.1557, lon=8.1654)
+        _assert_forecast_schema(result)
+        assert result["interval_minutes"] == 15
 
 
 @pytest.mark.xfail(reason="ITWH-Testendpoint aktuell mit abgelaufenem TLS-Zertifikat")
