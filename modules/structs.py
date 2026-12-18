@@ -57,7 +57,7 @@ class WeatherData:
             dict[key] = dict[key] / 100
         return dict
 
-    # Function to convert a single timestamp to GMT+1
+    # Function to convert a single timestamp into GMT+1
     def convert_timestamp_to_gmt1(self, timestamp):
         utc_timezone = pytz.timezone("UTC")
         # Change to the appropriate timezone identifier

@@ -1,8 +1,6 @@
 import json
-import requests
-import threading
 import os
-
+import threading
 
 modules_path = os.path.abspath(__file__)
 modules_directory = os.path.dirname(modules_path)
@@ -238,7 +236,7 @@ class AutomationConfig(Config):
         self.save_to_file()
 
 
-# Config Instances
+# Configure Instances
 dashboard_config = DashboardConfig(dashboard_config_filepath, {})
 user_config = UserConfig(user_config_filepath, {})
 automation_config = AutomationConfig(automation_config_filepath, {})
