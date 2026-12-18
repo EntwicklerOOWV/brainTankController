@@ -86,12 +86,23 @@ def update_dashboard_config():
 
 @app.route('/get_user_config')
 def get_user_config():
-    return jsonify(user_config.data)
+    data = {k: v for k, v in user_config.data.items() if k !=
+            "weather_api_key"}
+    data["has_weather_api_key"] = bool(user_config.weather_api_key)
+    return jsonify(data)
 
 
 @app.route('/update_user_config', methods=['POST'])
 def update_user_config():
-    data = request.get_json()
+    data = request.get_json() or {}
+
+    # Nur-Lese-Feld aus GET nicht zurückschreiben
+    data.pop("has_weather_api_key", None)
+
+    # Leerer oder fehlender Key heißt "nicht ändern", nicht "löschen"
+    if not data.get("weather_api_key"):
+        data.pop("weather_api_key", None)
+
     # new location/data needs to be saved to user_config first
     # since weatherdata requests the new location from user_config
     replace_valid_data(data, user_config)
@@ -99,10 +110,18 @@ def update_user_config():
     # updates dashboardconfig weatherdata outside of default_process
     # when updating user_config lat and lon
     weatherData = WeatherData()
-    dashboard_config.current = weatherData.projected_ppt
-    dashboard_config.forecast = weatherData.forecast
+    if weatherData is not None:
+        dashboard_config.current = weatherData.projected_ppt
+        dashboard_config.forecast = weatherData.forecast
 
     return jsonify({'message': 'Success'})
+
+
+@app.route('/weather_api_key', methods=['DELETE'])
+def delete_weather_api_key():
+    user_config.weather_api_key = ""   # der Setter speichert direkt in die Datei
+    return jsonify({'message': 'API key deleted',
+                    'has_weather_api_key': False}), 200
 
 
 @app.route('/get_automation_config')
