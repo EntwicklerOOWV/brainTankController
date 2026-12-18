@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 import json
 import time
 from datetime import datetime, timedelta
@@ -9,11 +10,74 @@ from modules.database import db_insert, dbEntry
 from modules.endpoints import send_push_notifications
 from modules.hardware import measure_waterlevel, threshold_drain
 from modules.structs import WeatherData, task
+import pytz
+
+LOCAL_TZ = pytz.timezone("Europe/Berlin")
+
+# Wie lange nach dem geplanten Zeitpunkt noch ausgelöst werden darf,
+# z. B. wenn der Pi kurz offline war oder der Zeitpunkt beim Berechnen
+# schon knapp in der Vergangenheit lag.
+DRAIN_TRIGGER_TOLERANCE_MINUTES = 15
+TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M"
+
+
+def parse_timestamp(timestamp: str) -> datetime:
+    """Wandelt einen Forecast-Zeitstempel (``"%Y-%m-%d %H:%M"``) in ein naives datetime um."""
+    return datetime.strptime(timestamp, TIMESTAMP_FORMAT)
+
+
+def now_local() -> datetime:
+    """Gibt die aktuelle Ortszeit als naives datetime zurück.
+
+    Naiv, damit sie direkt mit den Forecast-Zeitstempeln vergleichbar ist,
+    die ebenfalls ohne Zeitzone in Ortszeit vorliegen.
+    """
+    return datetime.now(LOCAL_TZ).replace(tzinfo=None)
+
+
+def drain_is_due(drain_timestamp: str | None, now: datetime,
+                 tolerance_minutes: int = DRAIN_TRIGGER_TOLERANCE_MINUTES) -> bool:
+    """Prüft, ob der geplante Entwässerungszeitpunkt erreicht ist.
+
+    Args:
+        drain_timestamp: Geplanter Start im Format ``"%Y-%m-%d %H:%M"``
+            oder ``None``, wenn keine Entwässerung geplant ist.
+        now: Aktuelle Ortszeit (naiv).
+        tolerance_minutes: Wie viele Minuten nach dem geplanten Zeitpunkt
+            noch ausgelöst wird.
+
+    Returns:
+        ``True``, wenn ``now`` im Intervall
+        ``[drain_timestamp, drain_timestamp + tolerance_minutes)`` liegt.
+    """
+    if drain_timestamp is None:
+        return False
+    drain_dt = parse_timestamp(drain_timestamp)
+    return drain_dt <= now < drain_dt + timedelta(minutes=tolerance_minutes)
+
+
+def trigger_drain() -> None:
+    """Löst je nach Modus die Entwässerung aus oder empfiehlt sie per Push."""
+    notification_message = "Tank Entwässerung empfohlen!"
+
+    if dashboard_config.control_mode:
+        # automatischer Modus
+        if not automation_config.user_notify:
+            task.set_task("threshold_drain",
+                          automation_config.auto_drain_amount)
+        if automation_config.drain_request:
+            automation_config.request_send = True
+            send_push_notifications(notification_message)
+    else:
+        # manueller Modus
+        dashboard_config.drain_advised = True
+        send_push_notifications(notification_message)
 
 
 def default_process():
 
     drain_timestamp = None
+    last_triggered_drain: str | None = None
     current_timestamp = None
     rainday = False
 
@@ -31,7 +95,7 @@ def default_process():
             continue
 
         # continues if the timestamp is new (to avoid running code on the same timestamp multiple times)
-        if (current_timestamp == None or weatherData.date != current_timestamp):
+        if current_timestamp is None or weatherData.date != current_timestamp:
 
             # Set new Timestamp
             current_timestamp = weatherData.date
@@ -92,30 +156,15 @@ def default_process():
                 rainday = False
 
             # determine drainage timestamp
-            drain_timestamp = find_drain_timestamp(weatherData.forecast)
+            drain_timestamp = find_drain_timestamp(
+                weatherData.forecast, weatherData.interval_minutes)
 
             print("drain_timestamp", drain_timestamp)
 
-            if current_timestamp == drain_timestamp:
-
-                if dashboard_config.control_mode:
-                    # automatic mode
-                    if not automation_config.user_notify:
-                        task.set_task("threshold_drain",
-                                      automation_config.auto_drain_amount)
-
-                    if automation_config.drain_request:
-                        automation_config.request_send = True
-                        notification_message = "Tank Entwässerung empfohlen!"
-                        send_push_notifications(notification_message)
-                else:
-                    # manual mode
-                    dashboard_config.drain_advised = True
-                    notification_message = "Tank Entwässerung empfohlen!"
-                    send_push_notifications(notification_message)
-
-            else:
-                dashboard_config.drain_advised = False
+            # determine drainage timestamp
+            drain_timestamp = find_drain_timestamp(weatherData.forecast,
+                                                   weatherData.interval_minutes)
+            print("drain_timestamp", drain_timestamp)
 
             # Send Measured Values to Server
             send_data_to_server(weatherData, waterlevel_new,
@@ -141,6 +190,14 @@ def default_process():
             print("waiting")
             print("current_timestamp: ", current_timestamp)
             print("drain_timestamp", drain_timestamp)
+
+        # Check drain trigger against the real clock (every loop iteration)
+        due = drain_is_due(drain_timestamp, now_local())
+        if due and drain_timestamp != last_triggered_drain:
+            last_triggered_drain = drain_timestamp
+            trigger_drain()
+        elif not due and dashboard_config.drain_advised:
+            dashboard_config.drain_advised = False
 
         print("task drain stop: ", task.drain_stopped)
 
@@ -171,44 +228,92 @@ def request_json_data(url):
         return None
 
 
-def find_drain_timestamp(forecast: dict):
+def rain_in_window(values: Sequence[float], start: int,
+                   window_minutes: int, interval_minutes: int) -> float:
+    """Berechnet die Niederschlagsmenge in einem Zeitfenster ab einem Startindex.
+
+    Jeder Eintrag in ``values`` steht für die Regenmenge eines Intervalls der
+    Länge ``interval_minutes``. Ab dem Eintrag ``start`` werden so viele
+    Intervalle aufsummiert, wie in ``window_minutes`` passen. Ragt das Fenster
+    nur teilweise in ein Intervall hinein, zählt dessen Wert anteilig. Dabei
+    wird angenommen, dass der Regen innerhalb des Intervalls gleichmäßig fällt.
+
+    Beispiele:
+        5-Minuten-Raster, 15-Minuten-Fenster  -> 3 volle Einträge
+        60-Minuten-Raster, 15-Minuten-Fenster -> 15/60 des ersten Eintrags
+        60-Minuten-Raster, 90-Minuten-Fenster -> 1 voller + 1/2 Eintrag
+
+    Args:
+        values: Niederschlagswerte in mm, chronologisch sortiert.
+        start: Index des ersten Eintrags im Fenster.
+        window_minutes: Länge des Zeitfensters in Minuten.
+        interval_minutes: Zeitlicher Abstand zwischen zwei Einträgen in Minuten
+            (z. B. 5 bei ITWH, 60 bei stündlichen Providern).
+
+    Returns:
+        Niederschlagsmenge in mm innerhalb des Fensters. Reicht die Vorhersage
+        nicht bis zum Fensterende, wird nur bis zum letzten Eintrag summiert.
+    """
+    total = 0.0
+    remaining = window_minutes
+    i = start
+    while remaining > 0 and i < len(values):
+        covered = min(remaining, interval_minutes)
+        total += values[i] * covered / interval_minutes
+        remaining -= covered
+        i += 1
+    return total
+
+
+def find_drain_timestamp(forecast: dict[str, float], interval_minutes: int,
+                         now: datetime | None = None) -> str | None:
+    """Ermittelt den Zeitpunkt, zu dem der Tank vor Starkregen entwässert werden soll.
+
+    Die Vorhersage wird chronologisch durchlaufen. Intervalle, die bereits
+    vollständig in der Vergangenheit liegen, werden übersprungen. Ab jedem
+    verbleibenden Eintrag mit Regen wird die Niederschlagsmenge über
+    ``automation_config.ppt_trigger_timerange`` Minuten berechnet (siehe
+    :func:`rain_in_window`). Beim ersten Fenster, dessen Menge
+    ``automation_config.ppt_trigger_value`` überschreitet, wird der Regenbeginn
+    abzüglich ``automation_config.preemptive_drain_time`` Minuten zurückgegeben.
+
+    Args:
+        forecast: Vorhersage als ``{"%Y-%m-%d %H:%M": mm}``, chronologisch
+            sortiert. Jeder Zeitstempel markiert den Beginn seines Intervalls.
+        interval_minutes: Zeitlicher Abstand zwischen zwei Einträgen in Minuten.
+        now: Bezugszeitpunkt (naive Ortszeit). Standard ist die aktuelle
+            Uhrzeit; ein fester Wert ist vor allem für Tests gedacht.
+
+    Returns:
+        Start der Entwässerung im Format ``"%Y-%m-%d %H:%M"`` oder ``None``,
+        wenn kein Fenster den Schwellwert überschreitet oder die Konfiguration
+        bzw. die Vorhersage ungültige Werte enthält.
+    """
     try:
-        values = list(forecast.values())
         keys = list(forecast.keys())
+        values = list(forecast.values())
+        window = int(automation_config.ppt_trigger_timerange)
+        threshold = float(automation_config.ppt_trigger_value)
+        now = now if now is not None else now_local()
+        interval = timedelta(minutes=interval_minutes)
 
-        start_index = None
-
-        for i in range(len(values)):
-
-            if values[i] != 0:
-                if start_index is None:
-                    start_index = i
-
-            if start_index is not None:
-
-                timerange = int(int(automation_config.ppt_trigger_timerange)/5)
-                end_index = int(start_index)+timerange
-
-                cummulated_ppt_sum = sum(values[start_index:end_index])
-
-                ppt_value_exceeds = cummulated_ppt_sum > automation_config.ppt_trigger_value
-
-                if ppt_value_exceeds:
-                    drain_timestamp = subtract_from_timestamp(
-                        keys[start_index], automation_config.preemptive_drain_time)
-                    return drain_timestamp
-                start_index = None
-
+        for i, value in enumerate(values):
+            if value == 0:
+                continue
+            # Intervall ist schon vorbei -> nicht mehr relevant
+            if parse_timestamp(keys[i]) + interval <= now:
+                continue
+            if rain_in_window(values, i, window, interval_minutes) > threshold:
+                return subtract_from_timestamp(
+                    keys[i], automation_config.preemptive_drain_time)
         return None
-    except TypeError:
+    except (TypeError, ValueError):
         return None
 
 
-def subtract_from_timestamp(timestamp, minutes):
-    format_str = "%Y-%m-%d %H:%M"
-    dt = datetime.strptime(timestamp, format_str)
-    new_dt = dt - timedelta(minutes=int(minutes))
-    return new_dt.strftime(format_str)
+def subtract_from_timestamp(timestamp: str, minutes: int | str) -> str:
+    new_dt = parse_timestamp(timestamp) - timedelta(minutes=int(minutes))
+    return new_dt.strftime(TIMESTAMP_FORMAT)
 
 
 def send_data_to_server(weatherData, waterlevel_new, total_surface_area, param_drain_timestamp):

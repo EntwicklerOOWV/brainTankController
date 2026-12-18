@@ -2,7 +2,7 @@ import copy
 import re
 import warnings
 from abc import ABC, abstractmethod
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict
 
 import pytz
@@ -16,6 +16,7 @@ class WeatherResult(TypedDict):
     longitude: float
     projected_ppt: float         # aktueller Niederschlag in mm
     forecast: dict[str, float]   # {"%Y-%m-%d %H:%M": mm, ...}
+    interval_minutes: int        # Abstand zwischen zwei Forecast-Einträgen
 
 
 def _to_gmt1(dt_utc: datetime) -> datetime:
@@ -107,7 +108,9 @@ class OpenWeatherMapOneCallProvider(WeatherProvider):
         return {
             "date": current_gmt1.strftime("%Y-%m-%d %H:%M"),
             "latitude": lat, "longitude": lon,
-            "projected_ppt": current_ppt, "forecast": forecast,
+            "projected_ppt": current_ppt,
+            "forecast": forecast,
+            "interval_minutes": 60,
         }
 
 
@@ -128,7 +131,9 @@ class MeteoblueProvider(WeatherProvider):
         return {
             "date": times[0],
             "latitude": lat, "longitude": lon,
-            "projected_ppt": precipitation[0], "forecast": forecast,
+            "projected_ppt": precipitation[0],
+            "forecast": forecast,
+            "interval_minutes": 60,
         }
 
 
@@ -151,8 +156,12 @@ class OpenMeteoProvider(WeatherProvider):
 
         times = data["hourly"]["time"]            # z.B. "2024-06-01T12:00"
         precipitation = data["hourly"]["precipitation"]
-        forecast: dict[str, float] = {
-            t.replace("T", " "): p for t, p in zip(times, precipitation)
+
+        # OpenMeteoProvider.fetch – Zeitstempel auf Intervallbeginn verschieben
+        forecast = {
+            (datetime.strptime(t, "%Y-%m-%dT%H:%M") - timedelta(hours=1))
+            .strftime("%Y-%m-%d %H:%M"): p
+            for t, p in zip(times, precipitation)
         }
 
         # Nächstliegenden Stundenwert als "aktuellen" Wert verwenden, da
@@ -166,7 +175,9 @@ class OpenMeteoProvider(WeatherProvider):
         return {
             "date": now_key,
             "latitude": lat, "longitude": lon,
-            "projected_ppt": forecast[now_key], "forecast": forecast,
+            "projected_ppt": forecast[now_key],
+            "forecast": forecast,
+            "interval_minutes": 60,
         }
 
 
@@ -200,6 +211,7 @@ class ITWHProvider(WeatherProvider):
             "longitude": float(lon),
             "projected_ppt": converted_data["aktuell"][converted_data["vorhersageZeit"]] / 100,
             "forecast": self._convert_100mm_to_mm(converted_data["vorhersage"]),
+            "interval_minutes": 5,
         }
 
     def _convert_100mm_to_mm(self, values: dict[str, float]) -> dict[str, float]:
